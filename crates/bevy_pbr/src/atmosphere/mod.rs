@@ -41,7 +41,7 @@ mod node;
 pub mod resources;
 
 use bevy_app::{App, Plugin};
-use bevy_asset::{embedded_asset, AssetId};
+use bevy_asset::{embedded_asset, AssetId, Handle};
 use bevy_camera::{Camera3d, Hdr};
 use bevy_core_pipeline::{
     core_3d::{main_opaque_pass_3d, main_transparent_pass_3d},
@@ -54,8 +54,9 @@ use bevy_ecs::{
     schedule::IntoScheduleConfigs,
     system::{Commands, Query},
 };
+use bevy_image::Image;
 use bevy_light::{atmosphere::ScatteringMedium, Atmosphere};
-use bevy_math::{Mat4, Quat, UVec2, UVec3, Vec3};
+use bevy_math::{Mat4, Quat, UVec2, UVec3, Vec2, Vec3};
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_render::{
     extract_component::{ExtractComponentPlugin, UniformComponentPlugin},
@@ -254,6 +255,7 @@ pub fn extract_atmosphere(
                 translation,
             )
             .inverse(),
+            edge_mask: settings.edge.as_ref().map(|edge| edge.mask.id()),
         };
         commands.entity(render_entity).insert(extracted);
         commands
@@ -271,6 +273,7 @@ pub struct ExtractedAtmosphere {
     pub ground_albedo: Vec3,
     pub medium: AssetId<ScatteringMedium>,
     pub world_to_atmosphere: Mat4,
+    pub edge_mask: Option<AssetId<Image>>,
 }
 
 /// This component controls the resolution of the atmosphere LUTs, and
@@ -341,6 +344,25 @@ pub struct AtmosphereSettings {
 
     /// The rendering method to use for the atmosphere.
     pub rendering_method: AtmosphereMode,
+
+    /// Where the scene ends, for it to fade into the horizon there.
+    pub edge: Option<AtmosphereEdge>,
+}
+
+/// Fades opaque surfaces into the color of the sky's horizon the nearer they lie to a place, seen
+/// from above, where the scene has nothing. Where nothing is drawn below the horizon, the horizon's
+/// color is drawn too.
+#[derive(Clone, Debug, Reflect)]
+pub struct AtmosphereEdge {
+    /// One channel, not filtered: 0 where the scene has nothing, 1 where it has something and no 0
+    /// lies within `width`, and anything between elsewhere. Beyond the image counts as 1.
+    pub mask: Handle<Image>,
+    /// World-space x and z of the image's first corner.
+    pub origin: Vec2,
+    /// The size of a texel in world space, along x and z.
+    pub texel: Vec2,
+    /// The fade begins this far from where the scene ends.
+    pub width: f32,
 }
 
 impl Default for AtmosphereSettings {
@@ -358,6 +380,7 @@ impl Default for AtmosphereSettings {
             aerial_view_lut_max_distance: 3.2e4,
             sky_max_samples: 16,
             rendering_method: AtmosphereMode::LookupTexture,
+            edge: None,
         }
     }
 }
@@ -377,6 +400,10 @@ pub struct GpuAtmosphereSettings {
     pub aerial_view_lut_max_distance: f32,
     pub sky_max_samples: u32,
     pub rendering_method: u32,
+    pub edge_origin: Vec2,
+    pub edge_texel: Vec2,
+    /// 0 without an edge.
+    pub edge_width: f32,
 }
 
 impl Default for GpuAtmosphereSettings {
@@ -387,6 +414,10 @@ impl Default for GpuAtmosphereSettings {
 
 impl From<AtmosphereSettings> for GpuAtmosphereSettings {
     fn from(s: AtmosphereSettings) -> Self {
+        let (edge_origin, edge_texel, edge_width) =
+            s.edge.map_or((Vec2::ZERO, Vec2::ONE, 0.0), |e| {
+                (e.origin, e.texel, e.width)
+            });
         Self {
             transmittance_lut_size: s.transmittance_lut_size,
             multiscattering_lut_size: s.multiscattering_lut_size,
@@ -400,6 +431,9 @@ impl From<AtmosphereSettings> for GpuAtmosphereSettings {
             aerial_view_lut_max_distance: s.aerial_view_lut_max_distance,
             sky_max_samples: s.sky_max_samples,
             rendering_method: s.rendering_method as u32,
+            edge_origin,
+            edge_texel,
+            edge_width,
         }
     }
 }

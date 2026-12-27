@@ -22,7 +22,7 @@ use bevy_render::{
     render_asset::RenderAssets,
     render_resource::{binding_types::*, *},
     renderer::{RenderDevice, RenderQueue},
-    texture::{CachedTexture, TextureCache},
+    texture::{CachedTexture, FallbackImage, GpuImage, TextureCache},
     view::{ExtractedView, Msaa, ViewDepthStencilTexture, ViewUniform, ViewUniforms},
 };
 use bevy_shader::Shader;
@@ -189,6 +189,11 @@ impl FromWorld for RenderSkyBindGroupLayouts {
                     (12, sampler(SamplerBindingType::Filtering)),
                     // view depth texture
                     (13, texture_2d(TextureSampleType::Depth)),
+                    // where the scene ends
+                    (
+                        14,
+                        texture_2d(TextureSampleType::Float { filterable: false }),
+                    ),
                 ),
             ),
         );
@@ -215,6 +220,11 @@ impl FromWorld for RenderSkyBindGroupLayouts {
                     (12, sampler(SamplerBindingType::Filtering)),
                     // view depth texture
                     (13, texture_2d_multisampled(TextureSampleType::Depth)),
+                    // where the scene ends
+                    (
+                        14,
+                        texture_2d(TextureSampleType::Float { filterable: false }),
+                    ),
                 ),
             ),
         );
@@ -640,6 +650,7 @@ pub(super) fn prepare_atmosphere_bind_groups(
     settings_uniforms: Res<ComponentUniforms<GpuAtmosphereSettings>>,
     gpu_media: Res<RenderAssets<GpuScatteringMedium>>,
     medium_sampler: Res<ScatteringMediumSampler>,
+    (images, fallback_image): (Res<RenderAssets<GpuImage>>, Res<FallbackImage>),
     pipeline_cache: Res<PipelineCache>,
     mut commands: Commands,
 ) -> Result<(), BevyError> {
@@ -681,6 +692,12 @@ pub(super) fn prepare_atmosphere_bind_groups(
         let gpu_medium = gpu_media
             .get(atmosphere.medium)
             .ok_or(ScatteringMediumMissingError(atmosphere.medium))?;
+        // White: no edge anywhere.
+        let edge_mask = &atmosphere
+            .edge_mask
+            .and_then(|mask| images.get(mask))
+            .unwrap_or(&fallback_image.d2)
+            .texture_view;
 
         let transmittance_lut = render_device.create_bind_group(
             "transmittance_lut_bind_group",
@@ -788,6 +805,8 @@ pub(super) fn prepare_atmosphere_bind_groups(
                 (12, &**atmosphere_sampler),
                 // view depth texture
                 (13, depth_view),
+                // where the scene ends
+                (14, edge_mask),
             )),
         );
 

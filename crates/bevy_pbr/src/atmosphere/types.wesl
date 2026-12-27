@@ -23,6 +23,9 @@ struct AtmosphereSettings {
     aerial_view_lut_max_distance: f32,
     sky_max_samples: u32,
     rendering_method: u32,
+    edge_origin: vec2<f32>,
+    edge_texel: vec2<f32>,
+    edge_width: f32,
 }
 
 /// "Atmosphere space" uses local up for the zenith so the horizon-detail
