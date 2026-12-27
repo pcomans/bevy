@@ -62,7 +62,9 @@ fn edge_nearness(place: vec2<f32>) -> f32 {
 /// How much of a surface the haze at the edge hides, at a distance from the camera. The haze is in the
 /// air between, so what is close shows for longer, and far off a strip of land is faint all over.
 fn edge_haze(place: vec2<f32>, distance: f32) -> f32 {
-    return pow(edge_nearness(place), 3.0 / (1.0 + distance / 2000.0) + 60.0 / max(distance, 0.1));
+    let hidden = pow(edge_nearness(place), 3.0 / (1.0 + distance / 2000.0) + 60.0 / max(distance, 0.1));
+    // Whoever goes past the end still sees themselves.
+    return hidden * smoothstep(5.0, 40.0, distance);
 }
 
 @fragment
