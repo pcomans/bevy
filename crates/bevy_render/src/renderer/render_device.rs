@@ -19,6 +19,9 @@ wgpu_wrapper! {
 #[derive(Resource, Clone)]
 pub struct RenderDevice {
     device: WgpuDevice,
+    /// Kept, because `wgpu` reads them from the browser one by one, and they
+    /// are asked for at every draw. A device's limits never change.
+    limits: wgpu::Limits,
 }
 
 impl From<wgpu::Device> for RenderDevice {
@@ -30,6 +33,7 @@ impl From<wgpu::Device> for RenderDevice {
 impl RenderDevice {
     pub fn new(device: wgpu::Device) -> Self {
         Self {
+            limits: device.limits(),
             device: WgpuDevice::new(device),
         }
     }
@@ -47,7 +51,7 @@ impl RenderDevice {
     /// If any of these limits are exceeded, functions may panic.
     #[inline]
     pub fn limits(&self) -> wgpu::Limits {
-        self.device.limits()
+        self.limits.clone()
     }
 
     /// Creates a [`ShaderModule`](wgpu::ShaderModule) from either SPIR-V or WGSL source code.
