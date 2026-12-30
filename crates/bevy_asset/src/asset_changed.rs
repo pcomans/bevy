@@ -21,6 +21,69 @@ use core::marker::PhantomData;
 use disqualified::ShortName;
 use tracing::error;
 
+/// Asset indices are normally dense. A slot stays with its generation until
+/// removed, even if the next generation arrives before the removal event.
+struct ChangeTicks<A: Asset> {
+    indexed: alloc::vec::Vec<Option<(u32, Tick)>>,
+    other: HashMap<AssetId<A>, Tick>,
+}
+
+impl<A: Asset> Default for ChangeTicks<A> {
+    fn default() -> Self {
+        Self {
+            indexed: Default::default(),
+            other: Default::default(),
+        }
+    }
+}
+
+impl<A: Asset> ChangeTicks<A> {
+    // Bound storage even for a sparse or deserialized index.
+    const LIMIT: usize = 1 << 18;
+
+    fn insert(&mut self, id: AssetId<A>, tick: Tick) {
+        if let AssetId::Index { index, .. } = id {
+            let slot = index.index as usize;
+            if slot < Self::LIMIT {
+                if slot >= self.indexed.len() {
+                    self.indexed.resize(slot + 1, None);
+                }
+                let entry = &mut self.indexed[slot];
+                if entry.is_none_or(|(generation, _)| generation == index.generation) {
+                    if entry.is_none() {
+                        self.other.remove(&id);
+                    }
+                    *entry = Some((index.generation, tick));
+                    return;
+                }
+            }
+        }
+        self.other.insert(id, tick);
+    }
+
+    fn remove(&mut self, id: &AssetId<A>) {
+        if let AssetId::Index { index, .. } = id
+            && let Some(entry) = self.indexed.get_mut(index.index as usize)
+            && entry.is_some_and(|(generation, _)| generation == index.generation)
+        {
+            *entry = None;
+            return;
+        }
+        self.other.remove(id);
+    }
+
+    #[inline]
+    fn get(&self, id: &AssetId<A>) -> Option<&Tick> {
+        if let AssetId::Index { index, .. } = id
+            && let Some(Some((generation, tick))) = self.indexed.get(index.index as usize)
+            && *generation == index.generation
+        {
+            return Some(tick);
+        }
+        self.other.get(id)
+    }
+}
+
 /// A resource that stores the last tick an asset was changed. This is used by
 /// the [`AssetChanged`] filter to determine if an asset has changed since the last time
 /// a query ran.
@@ -31,7 +94,7 @@ use tracing::error;
 /// introduce any safety issues.
 #[derive(Resource)]
 pub(crate) struct AssetChanges<A: Asset> {
-    change_ticks: HashMap<AssetId<A>, Tick>,
+    change_ticks: ChangeTicks<A>,
     last_change_tick: Tick,
 }
 
@@ -57,7 +120,7 @@ impl<A: Asset> Default for AssetChanges<A> {
 struct AssetChangeCheck<'w, A: AsAssetId> {
     // This should never be `None` in practice, but we need to handle the case
     // where the `AssetChanges` resource was removed.
-    change_ticks: Option<&'w HashMap<AssetId<A::Asset>, Tick>>,
+    change_ticks: Option<&'w ChangeTicks<A::Asset>>,
     last_run: Tick,
     this_run: Tick,
 }
@@ -78,8 +141,6 @@ impl<'w, A: AsAssetId> AssetChangeCheck<'w, A> {
             this_run,
         }
     }
-    // TODO(perf): some sort of caching? Each check has two levels of indirection,
-    // which is not optimal.
     fn has_changed(&self, handle: &A) -> bool {
         let is_newer = |tick: &Tick| tick.is_newer_than(self.last_run, self.this_run);
         let id = handle.as_asset_id();
@@ -335,6 +396,32 @@ mod tests {
 
     #[derive(Asset, TypePath, Debug)]
     struct MyAsset(usize, &'static str);
+
+    #[test]
+    fn indexed_ticks_preserve_recycled_slots_and_sparse_ids() {
+        let mut changes = AssetChanges::<MyAsset>::default();
+        let id = |index, generation| AssetId::from(crate::AssetIndex { index, generation });
+        let first = id(10, 3);
+        let next = id(10, 4);
+        let far = id(u32::MAX, 0);
+        let uuid = AssetId::default();
+        changes.insert(first, Tick::new(3));
+        changes.insert(next, Tick::new(4));
+        changes.insert(far, Tick::new(5));
+        changes.insert(uuid, Tick::new(6));
+        assert_eq!(changes.change_ticks.get(&first), Some(&Tick::new(3)));
+        assert_eq!(changes.change_ticks.get(&next), Some(&Tick::new(4)));
+        assert_eq!(changes.change_ticks.get(&id(10, 2)), None);
+        changes.remove(&first);
+        assert_eq!(changes.change_ticks.get(&first), None);
+        assert_eq!(changes.change_ticks.get(&next), Some(&Tick::new(4)));
+        assert_eq!(changes.change_ticks.get(&far), Some(&Tick::new(5)));
+        assert_eq!(changes.change_ticks.get(&uuid), Some(&Tick::new(6)));
+        changes.insert(next, Tick::new(7));
+        assert_eq!(changes.change_ticks.get(&next), Some(&Tick::new(7)));
+        changes.remove(&next);
+        assert_eq!(changes.change_ticks.get(&next), None);
+    }
 
     #[derive(Component)]
     struct MyComponent(Handle<MyAsset>);

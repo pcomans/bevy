@@ -4,6 +4,7 @@
 use super::VisibilityRange;
 use bevy_app::{App, Plugin};
 use bevy_ecs::{
+    change_detection::DetectChanges,
     entity::Entity,
     lifecycle::RemovedComponents,
     query::Changed,
@@ -206,13 +207,22 @@ pub fn extract_visibility_ranges(
     changed_ranges_query: Extract<Query<Entity, Changed<VisibilityRange>>>,
     mut removed_visibility_ranges: Extract<RemovedComponents<VisibilityRange>>,
 ) {
-    if changed_ranges_query.is_empty() && removed_visibility_ranges.read().next().is_none() {
-        return;
-    }
-
-    render_visibility_ranges.clear();
-    for (entity, visibility_range) in visibility_ranges_query.iter() {
-        render_visibility_ranges.insert(entity.into(), visibility_range);
+    // Reconstruct all rows on initial extraction and after device recovery.
+    // Otherwise remove first, so a range replaced in the same frame wins.
+    if render_visibility_ranges.is_added() {
+        removed_visibility_ranges.read().for_each(drop);
+        render_visibility_ranges.clear();
+        for (entity, range) in visibility_ranges_query.iter() {
+            render_visibility_ranges.insert(entity.into(), range);
+        }
+    } else {
+        for entity in removed_visibility_ranges.read() {
+            render_visibility_ranges.entities.remove(&MainEntity::from(entity));
+        }
+        for entity in changed_ranges_query.iter() {
+            let (_, range) = visibility_ranges_query.get(entity).expect("changed visibility range");
+            render_visibility_ranges.insert(entity.into(), range);
+        }
     }
     render_visibility_ranges.rebuild_buffer_if_dirty();
 }

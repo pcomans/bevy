@@ -1382,17 +1382,29 @@ impl Mesh {
         for attribute_data in mesh_attributes.values() {
             let attribute_size = attribute_data.attribute.format.size() as usize;
             let attributes_bytes = attribute_data.values.get_bytes();
-            for (vertex_index, attribute_bytes) in attributes_bytes
-                .chunks_exact(attribute_size)
-                .take(vertex_count)
-                .enumerate()
-            {
-                let offset = vertex_index * vertex_size + attribute_offset;
-                slice
-                    .slice(offset..offset + attribute_size)
-                    .copy_from_slice(attribute_bytes);
+            // Keep the copy width constant inside each loop. A dynamic copy for
+            // each packed normal or position otherwise lowers to a WASM memory.copy.
+            #[inline(always)]
+            fn interleave(
+                dst: &mut WriteOnly<'_, [u8]>,
+                src: &[u8],
+                count: usize,
+                stride: usize,
+                offset: usize,
+                width: usize,
+            ) {
+                for (index, bytes) in src.chunks_exact(width).take(count).enumerate() {
+                    let at = index * stride + offset;
+                    dst.slice(at..at + width).copy_from_slice(bytes);
+                }
             }
-
+            match attribute_size {
+                4 => interleave(&mut slice, attributes_bytes, vertex_count, vertex_size, attribute_offset, 4),
+                8 => interleave(&mut slice, attributes_bytes, vertex_count, vertex_size, attribute_offset, 8),
+                12 => interleave(&mut slice, attributes_bytes, vertex_count, vertex_size, attribute_offset, 12),
+                16 => interleave(&mut slice, attributes_bytes, vertex_count, vertex_size, attribute_offset, 16),
+                other => interleave(&mut slice, attributes_bytes, vertex_count, vertex_size, attribute_offset, other),
+            }
             attribute_offset += attribute_size;
         }
     }
@@ -3234,6 +3246,33 @@ mod tests {
     use bevy_math::{Vec2, Vec3, Vec3A, Vec4};
     use bevy_shape::{Aabb2d, Aabb3d, Triangle3d};
     use bevy_transform::components::Transform;
+
+    #[test]
+    fn packed_widths_are_byte_exact() {
+        use wgpu_types::VertexFormat;
+        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+        let mut expected = Vec::new();
+        for n in [0_u32, 11, 37] {
+            expected.extend(n.to_ne_bytes());
+            for j in 1..=9 {
+                expected.extend(((n + j) as f32).to_ne_bytes());
+            }
+            expected.extend([n as u8, 255]);
+        }
+        let mut values = vec![
+            VertexAttributeValues::Uint32(vec![0, 11, 37, 66]),
+            VertexAttributeValues::Float32x2(vec![[1.,2.],[12.,13.],[38.,39.]]),
+            VertexAttributeValues::Float32x3(vec![[3.,4.,5.],[14.,15.,16.],[40.,41.,42.]]),
+            VertexAttributeValues::Float32x4(vec![[6.,7.,8.,9.],[17.,18.,19.,20.],[43.,44.,45.,46.]]),
+            VertexAttributeValues::Uint8x2(vec![[0,255],[11,255],[37,255]]),
+        ];
+        for i in (0..values.len()).rev() {
+            let value = values.pop().unwrap();
+            let format = VertexFormat::from(&value);
+            mesh.insert_attribute(MeshVertexAttribute::new("test", 200 + i as u64, format), value);
+        }
+        assert_eq!(mesh.create_packed_vertex_buffer_data(), expected);
+    }
 
     #[test]
     #[should_panic]

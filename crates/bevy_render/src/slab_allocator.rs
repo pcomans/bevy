@@ -566,7 +566,7 @@ where
     /// bytes, so this is the most convenient unit in this case.
     pub range: Range<u32>,
 
-    phantom: PhantomData<I>,
+    pub(crate) phantom: PhantomData<I>,
 }
 
 /// Holds information about a slab that's scheduled to be allocated or

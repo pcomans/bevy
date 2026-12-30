@@ -22,6 +22,9 @@ pub struct RenderDevice {
     /// Kept, because `wgpu` reads them from the browser one by one, and they
     /// are asked for at every draw. A device's limits never change.
     limits: wgpu::Limits,
+    // Enabled features are fixed when the device is created. Querying them
+    // repeatedly crosses into JavaScript for every feature on WebGPU.
+    features: wgpu::Features,
 }
 
 impl From<wgpu::Device> for RenderDevice {
@@ -34,6 +37,7 @@ impl RenderDevice {
     pub fn new(device: wgpu::Device) -> Self {
         Self {
             limits: device.limits(),
+            features: device.features(),
             device: WgpuDevice::new(device),
         }
     }
@@ -43,7 +47,7 @@ impl RenderDevice {
     /// Functions may panic if you use unsupported features.
     #[inline]
     pub fn features(&self) -> wgpu::Features {
-        self.device.features()
+        self.features
     }
 
     /// List all [`Limits`](wgpu::Limits) that were requested of this device.

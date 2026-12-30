@@ -56,6 +56,16 @@ pub struct MeshAllocator {
     /// WebGL 2. On this platform, we must give each vertex array its own
     /// buffer, because we can't adjust the first vertex when we perform a draw.
     general_vertex_slabs_supported: bool,
+    // Meshes are drawn in several views. Resolve their allocations once on
+    // upload, keeping slab IDs and ranges. Growth replaces a slab's buffer
+    // without moving its contents, so always get the current buffer by ID.
+    draws: bevy_platform::collections::HashMap<AssetId<Mesh>, MeshDraw>,
+}
+
+struct MeshDraw {
+    slabs: MeshSlabs,
+    vertices: core::ops::Range<u32>,
+    indices: Option<core::ops::Range<u32>>,
 }
 
 /// Tunable parameters that customize the behavior of the allocator.
@@ -240,6 +250,7 @@ impl FromWorld for MeshAllocator {
         Self {
             slab_allocator,
             general_vertex_slabs_supported,
+            draws: Default::default(),
         }
     }
 }
@@ -307,10 +318,12 @@ impl MeshAllocator {
     ///
     /// If the mesh wasn't allocated, returns None.
     pub fn mesh_vertex_slice(&self, mesh_id: &AssetId<Mesh>) -> Option<MeshBufferSlice<'_>> {
-        self.slab_allocation_slice(
-            &MeshAllocationKey::new(*mesh_id, ElementClass::Vertex),
-            *self.mesh_id_to_vertex_slab(mesh_id)?,
-        )
+        let draw = self.draws.get(mesh_id)?;
+        Some(MeshBufferSlice {
+            buffer: self.buffer_for_slab(draw.slabs.vertex_slab_id)?,
+            range: draw.vertices.clone(),
+            phantom: core::marker::PhantomData,
+        })
     }
 
     /// Returns the buffer and range within that buffer of the index data for
@@ -318,10 +331,12 @@ impl MeshAllocator {
     ///
     /// If the mesh has no index data or wasn't allocated, returns None.
     pub fn mesh_index_slice(&self, mesh_id: &AssetId<Mesh>) -> Option<MeshBufferSlice<'_>> {
-        self.slab_allocation_slice(
-            &MeshAllocationKey::new(*mesh_id, ElementClass::Index),
-            *self.mesh_id_to_index_slab(mesh_id)?,
-        )
+        let draw = self.draws.get(mesh_id)?;
+        Some(MeshBufferSlice {
+            buffer: self.buffer_for_slab(draw.slabs.index_slab_id?)?,
+            range: draw.indices.clone()?,
+            phantom: core::marker::PhantomData,
+        })
     }
 
     /// Returns the buffer and range within that buffer of the morph target data
@@ -343,6 +358,10 @@ impl MeshAllocator {
     /// index buffer, the corresponding element in the returned tuple will be
     /// None.
     pub fn mesh_slabs(&self, mesh_id: &AssetId<Mesh>) -> Option<MeshSlabs> {
+        self.draws.get(mesh_id).map(|draw| draw.slabs)
+    }
+
+    fn uploaded_slabs(&self, mesh_id: &AssetId<Mesh>) -> Option<MeshSlabs> {
         Some(MeshSlabs {
             vertex_slab_id: self.mesh_id_to_vertex_slab(mesh_id).cloned()?,
             index_slab_id: self.mesh_id_to_index_slab(mesh_id).cloned(),
@@ -508,6 +527,28 @@ impl MeshAllocator {
             self.copy_mesh_index_data(mesh_id, mesh, render_device, render_queue);
             #[cfg(feature = "morph")]
             self.copy_mesh_morph_target_data(mesh_id, mesh, render_device, render_queue);
+
+            let Some(slabs) = self.uploaded_slabs(mesh_id) else {
+                continue;
+            };
+            let range = |class, id| {
+                self.slab_allocation_slice(&MeshAllocationKey::new(*mesh_id, class), id)
+                    .map(|slice| slice.range)
+            };
+            let Some(vertices) = range(ElementClass::Vertex, slabs.vertex_slab_id) else {
+                continue;
+            };
+            let indices = slabs
+                .index_slab_id
+                .and_then(|id| range(ElementClass::Index, id));
+            self.draws.insert(
+                *mesh_id,
+                MeshDraw {
+                    slabs,
+                    vertices,
+                    indices,
+                },
+            );
         }
     }
 
@@ -644,6 +685,7 @@ impl MeshAllocator {
             .chain(extracted_meshes.added.iter());
 
         for mesh_id in meshes_to_free {
+            self.draws.remove(mesh_id);
             deallocation_stage.free(&MeshAllocationKey::new(*mesh_id, ElementClass::Metadata));
             deallocation_stage.free(&MeshAllocationKey::new(*mesh_id, ElementClass::Vertex));
             deallocation_stage.free(&MeshAllocationKey::new(*mesh_id, ElementClass::Index));
@@ -792,6 +834,7 @@ mod tests {
         MeshAllocator {
             slab_allocator: SlabAllocator::new(),
             general_vertex_slabs_supported,
+            draws: Default::default(),
         }
     }
 
@@ -1188,5 +1231,57 @@ mod tests {
             },
             32,
         );
+    }
+    #[test]
+    fn draw_locations_follow_growth_replacement_and_removal() {
+        let (device, queue) = create_dummy_device();
+        let mut allocator = mesh_allocator(true);
+        let mut layouts = MeshVertexBufferLayouts::default();
+        let mut settings = small_slab_settings();
+        settings.large_threshold = 4096;
+        let first = mesh_id(1);
+        let mut first_buffer = None;
+        let mut grew = false;
+        for i in 1..=8 {
+            let data = extracted_mesh(mesh_id(i), full_mesh());
+            allocator.allocate_meshes(&settings, &data, &mut layouts, &device, &queue);
+            let current = allocator.mesh_vertex_slice(&first).unwrap().buffer.id();
+            grew |= current != *first_buffer.get_or_insert(current);
+            for j in 1..=i {
+                let id = mesh_id(j);
+                let slabs = allocator.mesh_slabs(&id).unwrap();
+                for (class, slab, slice) in [
+                    (
+                        ElementClass::Vertex,
+                        slabs.vertex_slab_id,
+                        allocator.mesh_vertex_slice(&id),
+                    ),
+                    (
+                        ElementClass::Index,
+                        slabs.index_slab_id.unwrap(),
+                        allocator.mesh_index_slice(&id),
+                    ),
+                ] {
+                    let direct = allocator
+                        .slab_allocation_slice(&MeshAllocationKey::new(id, class), slab)
+                        .unwrap();
+                    let slice = slice.unwrap();
+                    assert_eq!(slice.buffer.id(), direct.buffer.id());
+                    assert_eq!(slice.range, direct.range);
+                }
+            }
+        }
+        assert!(grew);
+        let update = modified_mesh(first, wider_vertex_mesh());
+        allocator.free_meshes(&update);
+        assert!(allocator.mesh_slabs(&first).is_none());
+        allocator.allocate_meshes(&settings, &update, &mut layouts, &device, &queue);
+        assert!(allocator.mesh_index_slice(&first).is_none());
+        assert!(allocator.mesh_vertex_slice(&first).is_some());
+        let mut removed = ExtractedAssets::<RenderMesh>::default();
+        removed.removed.insert(first);
+        allocator.free_meshes(&removed);
+        assert!(allocator.mesh_slabs(&first).is_none());
+        assert!(allocator.mesh_vertex_slice(&first).is_none());
     }
 }
