@@ -25,7 +25,7 @@ bevy_material = { version = "0.20.1" }
 bevy_math = { version = "0.20.1" }
 bevy_mesh = { version = "0.20.1" }
 bevy_pbr = { version = "0.20.1", features = [
-  "dfg_lut",
+  "dfg_lut_texture",
 ] }
 bevy_platform = { version = "0.20.1", default-features = false, features = [
   "std",

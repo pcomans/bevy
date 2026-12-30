@@ -21,7 +21,9 @@ experimental_pbr_pcss = ["bevy_light/experimental_pbr_pcss"]
 pbr_clustered_decals = []
 pbr_light_textures = []
 bluenoise_texture = ["bevy_image/ktx2", "bevy_image/zstd"]
-dfg_lut = ["bevy_image/ktx2", "bevy_image/zstd"]
+dfg_lut = ["dfg_lut_texture"]
+# Loads the texture for others to use, and lights as without it.
+dfg_lut_texture = ["bevy_image/ktx2", "bevy_image/zstd"]
 area_light_luts = ["bevy_image/ktx2", "bevy_image/zstd"]
 trace = ["bevy_render/trace"]
 # Enables the meshlet renderer for dense high-poly scenes (experimental)
