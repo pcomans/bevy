@@ -10,7 +10,11 @@ use bevy_core_pipeline::{
     schedule::{Core3d, Core3dSystems},
     tonemapping::tonemapping,
 };
-use bevy_ecs::{component::Component, reflect::ReflectComponent, schedule::IntoScheduleConfigs};
+use bevy_ecs::{
+    component::Component,
+    reflect::ReflectComponent,
+    schedule::IntoScheduleConfigs,
+};
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_render::{
     init_gpu_resource, renderer::RenderDevice, ExtractSchedule, Render, RenderApp, RenderStartup,
@@ -61,6 +65,7 @@ impl Plugin for PathtracingPlugin {
                     .after(Core3dSystems::MainPass)
                     .before(tonemapping),
             );
+
     }
 }
 
