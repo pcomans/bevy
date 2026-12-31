@@ -262,9 +262,9 @@ pub fn check_visibility_ranges(
 
     // Check each entity/view pair. Only consider entities with
     // [`VisibilityRange`] components.
-    // The web player runs this pass on a single thread.
-    let _ = &mut par_local;
-    for (entity, entity_transform, maybe_model_aabb, visibility_range) in &entity_query {
+    let mask = |entity_transform: &GlobalTransform,
+                maybe_model_aabb: Option<&Aabb>,
+                visibility_range: &VisibilityRange| {
         let model_position = match (visibility_range.use_aabb, maybe_model_aabb) {
             (true, Some(model_aabb)) => entity_transform
                 .affine()
@@ -279,12 +279,33 @@ pub fn check_visibility_ranges(
             }
         }
 
-        if visibility != 0 {
-            visible_entity_ranges.entities.record(
-                entity.index_u32() as usize,
-                entity.generation().to_bits(),
-                visibility,
-            );
+        visibility
+    };
+    let mut record = |(entity, visibility): (Entity, u32)| {
+        visible_entity_ranges.entities.record(
+            entity.index_u32() as usize,
+            entity.generation().to_bits(),
+            visibility,
+        );
+    };
+
+    if cfg!(target_arch = "wasm32") {
+        // The web player runs this pass on one thread. Write the masks directly.
+        for (entity, transform, bounds, range) in &entity_query {
+            let visibility = mask(transform, bounds, range);
+            if visibility != 0 {
+                record((entity, visibility));
+            }
         }
+    } else {
+        entity_query
+            .par_iter()
+            .for_each(|(entity, transform, bounds, range)| {
+                let visibility = mask(transform, bounds, range);
+                if visibility != 0 {
+                    par_local.borrow_local_mut().push((entity, visibility));
+                }
+            });
+        par_local.drain().for_each(record);
     }
 }
