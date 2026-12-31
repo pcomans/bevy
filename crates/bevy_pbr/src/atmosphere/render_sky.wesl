@@ -126,6 +126,9 @@ fn main(in: FullscreenVertexOutput) -> RenderSkyOutput {
 
     // exposure compensation
     inscattering *= view.exposure;
+    // The sun's disc is brighter than the picture's 16 bits and the bloom's 10 hold. Some chips store that as
+    // infinity, and the sun turns black.
+    inscattering = min(inscattering, vec3(64512.0));
     
     @if(DUAL_SOURCE_BLENDING)
     return RenderSkyOutput(vec4(inscattering, 0.0), vec4(transmittance, 1.0));
