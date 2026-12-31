@@ -27,6 +27,7 @@
 //! so users only need to explicitly add it if they wish to override
 //! the default value of [`Visibility::Inherited`].
 
+mod masks;
 mod range;
 mod render_layers;
 
@@ -783,6 +784,7 @@ pub fn check_visibility_cpu_culling(
 
         let view_mask = maybe_view_mask.unwrap_or_default();
 
+        let ranges = visible_entity_ranges.map(|r| (r, r.view_bit(view)));
         visible_aabb_query.par_iter_mut().for_each_init(
             || thread_queues.borrow_local_mut(),
             |queue, query_item| {
@@ -811,11 +813,7 @@ pub fn check_visibility_cpu_culling(
                 }
 
                 // If outside of the visibility range, cull.
-                if has_visibility_range
-                    && visible_entity_ranges.is_some_and(|visible_entity_ranges| {
-                        !visible_entity_ranges.entity_is_in_range_of_view(entity, view)
-                    })
-                {
+                if has_visibility_range && ranges.is_some_and(|(r, bit)| !r.contains(entity, bit)) {
                     return;
                 }
 

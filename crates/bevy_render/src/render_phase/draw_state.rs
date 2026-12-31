@@ -1,3 +1,5 @@
+#[path = "borrowed.rs"]
+mod borrowed;
 use crate::{
     diagnostic::internal::{Pass, PassKind, WritePipelineStatistics, WriteTimestamp},
     render_resource::{
@@ -130,17 +132,31 @@ impl DrawState {
 /// It is used to set the current [`RenderPipeline`], [`BindGroup`]s and [`Buffer`]s.
 /// After all requirements are specified, draw calls can be issued.
 pub struct TrackedRenderPass<'a> {
+    borrowed: borrowed::Borrowed<'a>,
     pass: RenderPass<'a>,
     state: DrawState,
 }
 
 impl<'a> TrackedRenderPass<'a> {
+    // Internal to the local renderer and its matching material commands.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn pass_resource<T: bevy_ecs::resource::Resource>(
+        &mut self,
+        world: &'a bevy_ecs::world::World,
+        slot: usize,
+    ) -> Option<&'a T> {
+        self.borrowed.get(world as *const _ as usize, slot, || {
+            world.get_resource::<T>()
+        })
+    }
     /// Tracks the supplied render pass.
     pub fn new(device: &RenderDevice, pass: RenderPass<'a>) -> Self {
         let limits = device.limits();
         let max_bind_groups = limits.max_bind_groups as usize;
         let max_vertex_buffers = limits.max_vertex_buffers as usize;
         Self {
+            borrowed: Default::default(),
             state: DrawState {
                 bind_groups: vec![(None, Vec::new()); max_bind_groups],
                 vertex_buffers: vec![None; max_vertex_buffers],

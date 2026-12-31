@@ -597,11 +597,7 @@ pub type DrawMaterial = (
 /// Sets the bind group for a given [`Material`] at the configured `I` index.
 pub struct SetMaterialBindGroup<const I: usize>;
 impl<P: PhaseItem, const I: usize> RenderCommand<P> for SetMaterialBindGroup<I> {
-    type Param = (
-        SRes<ErasedRenderAssets<PreparedMaterial>>,
-        SRes<RenderMaterialInstances>,
-        SRes<MaterialBindGroupAllocators>,
-    );
+    type Param = &'static bevy_ecs::world::World;
     type ViewQuery = ();
     type ItemQuery = ();
 
@@ -610,16 +606,18 @@ impl<P: PhaseItem, const I: usize> RenderCommand<P> for SetMaterialBindGroup<I> 
         item: &P,
         _view: (),
         _item_query: Option<()>,
-        (materials, material_instances, material_bind_group_allocator): SystemParamItem<
-            'w,
-            '_,
-            Self::Param,
-        >,
+        world: &'w bevy_ecs::world::World,
         pass: &mut TrackedRenderPass<'w>,
     ) -> RenderCommandResult {
-        let materials = materials.into_inner();
-        let material_instances = material_instances.into_inner();
-        let material_bind_group_allocators = material_bind_group_allocator.into_inner();
+        let materials = pass
+            .pass_resource::<ErasedRenderAssets<PreparedMaterial>>(world, 13)
+            .unwrap();
+        let material_instances = pass
+            .pass_resource::<RenderMaterialInstances>(world, 14)
+            .unwrap();
+        let material_bind_group_allocators = pass
+            .pass_resource::<MaterialBindGroupAllocators>(world, 15)
+            .unwrap();
 
         let Some(material_instance) = material_instances.instances.get(&item.main_entity()) else {
             return RenderCommandResult::Skip;

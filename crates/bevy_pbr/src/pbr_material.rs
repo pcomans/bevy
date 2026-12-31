@@ -6,6 +6,8 @@ use bevy_mesh::{MeshVertexBufferLayoutRef, UvChannel};
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_render::{render_asset::RenderAssets, render_resource::*, texture::GpuImage};
 use bevy_shader::ShaderDefVal;
+#[path = "shader_keys.rs"]
+mod shader_keys;
 use bitflags::bitflags;
 
 use crate::{deferred::DEFAULT_PBR_DEFERRED_LIGHTING_PASS_ID, *};
@@ -1595,6 +1597,20 @@ impl Material for StandardMaterial {
                 // https://github.com/bevyengine/bevy/pull/11140
                 shader_defs.retain(|def| def != &ShaderDefVal::from("LOAD_PREPASS_NORMALS"));
             }
+        }
+
+        if let Some(fragment) = descriptor.fragment.as_mut()
+            && let Some(path) = fragment.shader.path()
+            && path.source().as_str() == Some("embedded")
+            && let Some(path) = path.path().to_str()
+        {
+            shader_keys::canonical(path, &mut fragment.shader_defs);
+        }
+        if let Some(path) = descriptor.vertex.shader.path()
+            && path.source().as_str() == Some("embedded")
+            && let Some(path @ "bevy_pbr/prepass/prepass.wesl") = path.path().to_str()
+        {
+            shader_keys::canonical(path, &mut descriptor.vertex.shader_defs);
         }
 
         // Generally, we want to cull front faces if `CULL_FRONT` is present and

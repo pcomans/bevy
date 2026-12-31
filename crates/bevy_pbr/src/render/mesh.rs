@@ -885,12 +885,12 @@ impl_atomic_pod!(
     field(
         material_bindings_index: MaterialBindingId,
         material_bindings_index,
-        set_material_bindings_index
+        set_material_bindings_index,
     ),
     field(
         lightmap_slab_index: LightmapSlabIndexFlat,
         lightmap_slab_index_flat,
-        set_lightmap_slab_index_flat
+        set_lightmap_slab_index_flat,
     ),
     field(tag: u32, tag, set_tag),
     field(flags: RenderMeshInstanceFlags, flags, set_flags),
@@ -4495,16 +4495,7 @@ impl<P: PhaseItem, const I: usize> RenderCommand<P> for SetMeshViewEmptyBindGrou
 
 pub struct SetMeshBindGroup<const I: usize>;
 impl<P: PhaseItem, const I: usize> RenderCommand<P> for SetMeshBindGroup<I> {
-    type Param = (
-        SRes<RenderDevice>,
-        SRes<MeshBindGroups>,
-        SRes<RenderMeshInstances>,
-        SRes<SkinUniforms>,
-        SRes<MorphIndices>,
-        SRes<MeshAllocator>,
-        SRes<RenderLightmaps>,
-        SRes<MeshMetadataFallbackBuffer>,
-    );
+    type Param = &'static bevy_ecs::world::World;
     type ViewQuery = Has<MotionVectorPrepass>;
     type ItemQuery = ();
 
@@ -4513,30 +4504,30 @@ impl<P: PhaseItem, const I: usize> RenderCommand<P> for SetMeshBindGroup<I> {
         item: &P,
         has_motion_vector_prepass: bool,
         _item_query: Option<()>,
-        (
-            render_device,
-            bind_groups,
-            mesh_instances,
-            skin_uniforms,
-            morph_indices,
-            mesh_allocator,
-            lightmaps,
-            metadata_fallback_buffer,
-        ): SystemParamItem<'w, '_, Self::Param>,
+        world: &'w bevy_ecs::world::World,
         pass: &mut TrackedRenderPass<'w>,
     ) -> RenderCommandResult {
-        let bind_groups = bind_groups.into_inner();
-        let mesh_instances = mesh_instances.into_inner();
-        let skin_uniforms = skin_uniforms.into_inner();
-        let morph_indices = morph_indices.into_inner();
+        let render_device = pass.pass_resource::<RenderDevice>(world, 0).unwrap();
+        let bind_groups = pass.pass_resource::<MeshBindGroups>(world, 1).unwrap();
+        let mesh_instances = pass.pass_resource::<RenderMeshInstances>(world, 2).unwrap();
+        let skin_uniforms = pass.pass_resource::<SkinUniforms>(world, 3).unwrap();
+        let morph_indices = pass.pass_resource::<MorphIndices>(world, 4).unwrap();
+        let mesh_allocator = pass.pass_resource::<MeshAllocator>(world, 5).unwrap();
+        let lightmaps = pass.pass_resource::<RenderLightmaps>(world, 6).unwrap();
+        let metadata_fallback_buffer = pass
+            .pass_resource::<MeshMetadataFallbackBuffer>(world, 7)
+            .unwrap();
 
         let entity = &item.main_entity();
 
-        let Some(mesh_asset_id) = mesh_instances.mesh_asset_id(*entity) else {
-            return RenderCommandResult::Success;
+        let (mesh_asset_id, mesh_slabs) = if let Some((id, slabs)) = queued_mesh(item) {
+            (id, Some(slabs))
+        } else {
+            let Some(id) = mesh_instances.mesh_asset_id(*entity) else {
+                return RenderCommandResult::Success;
+            };
+            (id, mesh_allocator.mesh_slabs(&id))
         };
-
-        let mesh_slabs = mesh_allocator.mesh_slabs(&mesh_asset_id);
         let metadata_slab_id = mesh_slabs
             .and_then(|slabs| slabs.metadata_slab_id)
             .unwrap_or(metadata_fallback_buffer.slab_id);
@@ -4656,15 +4647,7 @@ impl<P: PhaseItem, const I: usize> RenderCommand<P> for SetMeshBindGroup<I> {
 
 pub struct DrawMesh;
 impl<P: PhaseItem> RenderCommand<P> for DrawMesh {
-    type Param = (
-        SRes<RenderAssets<RenderMesh>>,
-        SRes<RenderMeshInstances>,
-        SRes<IndirectParametersBuffers>,
-        SRes<PipelineCache>,
-        SRes<MeshAllocator>,
-        Option<SRes<PreprocessPipelines>>,
-        SRes<GpuPreprocessingSupport>,
-    );
+    type Param = &'static bevy_ecs::world::World;
     type ViewQuery = Has<PreprocessBindGroups>;
     type ItemQuery = ();
     #[inline]
@@ -4672,17 +4655,22 @@ impl<P: PhaseItem> RenderCommand<P> for DrawMesh {
         item: &P,
         has_preprocess_bind_group: ROQueryItem<Self::ViewQuery>,
         _item_query: Option<()>,
-        (
-            meshes,
-            mesh_instances,
-            indirect_parameters_buffer,
-            pipeline_cache,
-            mesh_allocator,
-            preprocess_pipelines,
-            preprocessing_support,
-        ): SystemParamItem<'w, '_, Self::Param>,
+        world: &'w bevy_ecs::world::World,
         pass: &mut TrackedRenderPass<'w>,
     ) -> RenderCommandResult {
+        let meshes = pass
+            .pass_resource::<RenderAssets<RenderMesh>>(world, 8)
+            .unwrap();
+        let mesh_instances = pass.pass_resource::<RenderMeshInstances>(world, 2).unwrap();
+        let indirect_parameters_buffer = pass
+            .pass_resource::<IndirectParametersBuffers>(world, 9)
+            .unwrap();
+        let pipeline_cache = pass.pass_resource::<PipelineCache>(world, 10).unwrap();
+        let mesh_allocator = pass.pass_resource::<MeshAllocator>(world, 5).unwrap();
+        let preprocess_pipelines = pass.pass_resource::<PreprocessPipelines>(world, 11);
+        let preprocessing_support = pass
+            .pass_resource::<GpuPreprocessingSupport>(world, 12)
+            .unwrap();
         // If we're using GPU preprocessing, then we're dependent on that
         // compute shader having been run, which of course can only happen if
         // it's compiled. Otherwise, our mesh instance data won't be present.
@@ -4694,17 +4682,37 @@ impl<P: PhaseItem> RenderCommand<P> for DrawMesh {
             return RenderCommandResult::Skip;
         }
 
-        let meshes = meshes.into_inner();
-        let mesh_instances = mesh_instances.into_inner();
-        let indirect_parameters_buffer = indirect_parameters_buffer.into_inner();
-        let mesh_allocator = mesh_allocator.into_inner();
-
-        let Some(mesh_asset_id) = mesh_instances.mesh_asset_id(item.main_entity()) else {
+        let Some(mesh_asset_id) = queued_mesh(item)
+            .map(|pair| pair.0)
+            .or_else(|| mesh_instances.mesh_asset_id(item.main_entity()))
+        else {
             return RenderCommandResult::Skip;
         };
         let Some(gpu_mesh) = meshes.get(mesh_asset_id) else {
             return RenderCommandResult::Skip;
         };
+        if let RenderMeshBufferInfo::Indexed {
+            index_format,
+            count,
+        } = &gpu_mesh.buffer_info
+            && matches!(
+                item.extra_index(),
+                PhaseItemExtraIndex::None | PhaseItemExtraIndex::DynamicOffset(_)
+            )
+        {
+            let Some((vertex, base, index, first)) = mesh_allocator.indexed_buffers(&mesh_asset_id)
+            else {
+                return RenderCommandResult::Skip;
+            };
+            pass.set_vertex_buffer(0, vertex.slice(..));
+            pass.set_index_buffer(index.slice(..), *index_format);
+            pass.draw_indexed(
+                first..first + *count,
+                base as i32,
+                item.batch_range().clone(),
+            );
+            return RenderCommandResult::Success;
+        }
         let Some(vertex_buffer_slice) = mesh_allocator.mesh_vertex_slice(&mesh_asset_id) else {
             return RenderCommandResult::Skip;
         };
@@ -4969,4 +4977,25 @@ mod tests {
             assert_eq!(test_zero_positions, reference_zero_positions);
         }
     }
+}
+
+#[inline(always)]
+fn queued_mesh<P: PhaseItem>(item: &P) -> Option<(AssetId<Mesh>, MeshSlabs)> {
+    let phase = item as &dyn core::any::Any;
+    macro_rules! phase_id {
+        ($t:ty) => {
+            if let Some(p) = phase.downcast_ref::<$t>() {
+                return Some((
+                    AssetId::<Mesh>::try_from(p.bin_key.asset_id).ok()?,
+                    p.batch_set_key.slabs,
+                ));
+            }
+        };
+    }
+    phase_id!(Opaque3d);
+    phase_id!(AlphaMask3d);
+    phase_id!(bevy_core_pipeline::prepass::Opaque3dPrepass);
+    phase_id!(bevy_core_pipeline::prepass::AlphaMask3dPrepass);
+    phase_id!(Shadow);
+    None
 }

@@ -229,6 +229,8 @@ impl<T> From<Option<T>> for MeshExtractableData<T> {
 #[reflect(Clone)]
 pub struct Mesh {
     #[reflect(ignore, clone)]
+    packed_pbr: Option<Box<Vec<[f32; 12]>>>,
+    #[reflect(ignore, clone)]
     primitive_topology: PrimitiveTopology,
     /// `std::collections::BTreeMap` with all defined vertex attributes (Positions, Normals, ...)
     /// for this mesh. Attribute ids to attribute values.
@@ -412,6 +414,7 @@ impl Mesh {
     pub fn new(primitive_topology: PrimitiveTopology, asset_usage: RenderAssetUsages) -> Self {
         Mesh {
             primitive_topology,
+            packed_pbr: None,
             attributes: MeshExtractableData::Data(Default::default()),
             indices: MeshExtractableData::NoData,
             #[cfg(feature = "morph")]
@@ -983,6 +986,9 @@ impl Mesh {
     /// # Panics
     /// Panics when the mesh data has already been extracted to `RenderWorld`.
     pub fn count_vertices(&self) -> usize {
+        if let Some(vertices) = &self.packed_pbr {
+            return vertices.len();
+        }
         let mut vertex_count: Option<usize> = None;
         let mesh_attributes = self.attributes.as_ref().expect(MESH_EXTRACTED_ERROR);
 
@@ -1373,6 +1379,11 @@ impl Mesh {
     /// # Panics
     /// Panics when the mesh data has already been extracted to `RenderWorld`.
     pub fn write_packed_vertex_buffer_data(&self, mut slice: WriteOnly<'_, [u8]>) {
+        if let Some(vertices) = &self.packed_pbr {
+            let data: &[u8] = bytemuck::cast_slice(vertices.as_slice());
+            slice.slice(0..data.len()).copy_from_slice(data);
+            return;
+        }
         let mesh_attributes = self.attributes.as_ref().expect(MESH_EXTRACTED_ERROR);
 
         let vertex_size = self.get_vertex_size() as usize;
@@ -1399,11 +1410,46 @@ impl Mesh {
                 }
             }
             match attribute_size {
-                4 => interleave(&mut slice, attributes_bytes, vertex_count, vertex_size, attribute_offset, 4),
-                8 => interleave(&mut slice, attributes_bytes, vertex_count, vertex_size, attribute_offset, 8),
-                12 => interleave(&mut slice, attributes_bytes, vertex_count, vertex_size, attribute_offset, 12),
-                16 => interleave(&mut slice, attributes_bytes, vertex_count, vertex_size, attribute_offset, 16),
-                other => interleave(&mut slice, attributes_bytes, vertex_count, vertex_size, attribute_offset, other),
+                4 => interleave(
+                    &mut slice,
+                    attributes_bytes,
+                    vertex_count,
+                    vertex_size,
+                    attribute_offset,
+                    4,
+                ),
+                8 => interleave(
+                    &mut slice,
+                    attributes_bytes,
+                    vertex_count,
+                    vertex_size,
+                    attribute_offset,
+                    8,
+                ),
+                12 => interleave(
+                    &mut slice,
+                    attributes_bytes,
+                    vertex_count,
+                    vertex_size,
+                    attribute_offset,
+                    12,
+                ),
+                16 => interleave(
+                    &mut slice,
+                    attributes_bytes,
+                    vertex_count,
+                    vertex_size,
+                    attribute_offset,
+                    16,
+                ),
+                other => interleave(
+                    &mut slice,
+                    attributes_bytes,
+                    vertex_count,
+                    vertex_size,
+                    attribute_offset,
+                    other,
+                ),
             }
             attribute_offset += attribute_size;
         }
@@ -2727,6 +2773,7 @@ impl Mesh {
             self.final_aabb = Self::compute_aabb(values).or(self.final_aabb);
         }
         Ok(Self {
+            packed_pbr: self.packed_pbr.take(),
             attributes,
             indices,
             #[cfg(feature = "morph")]
@@ -3250,7 +3297,10 @@ mod tests {
     #[test]
     fn packed_widths_are_byte_exact() {
         use wgpu_types::VertexFormat;
-        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        );
         let mut expected = Vec::new();
         for n in [0_u32, 11, 37] {
             expected.extend(n.to_ne_bytes());
@@ -3261,15 +3311,22 @@ mod tests {
         }
         let mut values = vec![
             VertexAttributeValues::Uint32(vec![0, 11, 37, 66]),
-            VertexAttributeValues::Float32x2(vec![[1.,2.],[12.,13.],[38.,39.]]),
-            VertexAttributeValues::Float32x3(vec![[3.,4.,5.],[14.,15.,16.],[40.,41.,42.]]),
-            VertexAttributeValues::Float32x4(vec![[6.,7.,8.,9.],[17.,18.,19.,20.],[43.,44.,45.,46.]]),
-            VertexAttributeValues::Uint8x2(vec![[0,255],[11,255],[37,255]]),
+            VertexAttributeValues::Float32x2(vec![[1., 2.], [12., 13.], [38., 39.]]),
+            VertexAttributeValues::Float32x3(vec![[3., 4., 5.], [14., 15., 16.], [40., 41., 42.]]),
+            VertexAttributeValues::Float32x4(vec![
+                [6., 7., 8., 9.],
+                [17., 18., 19., 20.],
+                [43., 44., 45., 46.],
+            ]),
+            VertexAttributeValues::Uint8x2(vec![[0, 255], [11, 255], [37, 255]]),
         ];
         for i in (0..values.len()).rev() {
             let value = values.pop().unwrap();
             let format = VertexFormat::from(&value);
-            mesh.insert_attribute(MeshVertexAttribute::new("test", 200 + i as u64, format), value);
+            mesh.insert_attribute(
+                MeshVertexAttribute::new("test", 200 + i as u64, format),
+                value,
+            );
         }
         assert_eq!(mesh.create_packed_vertex_buffer_data(), expected);
     }
@@ -4184,5 +4241,65 @@ mod tests {
             assert!(uv1.is_none());
             assert_eq!(pos.unwrap().0, &Mesh::ATTRIBUTE_POSITION);
         }
+    }
+}
+
+impl Mesh {
+    /// Immutable render-only PBR stream in vertex attribute ID order.
+    pub fn packed_pbr_stream(
+        vertices: Vec<[f32; 12]>,
+        indices: Indices,
+        min: Vec3A,
+        max: Vec3A,
+    ) -> Self {
+        let mut m = Self::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::RENDER_WORLD,
+        )
+        .with_inserted_attribute(Self::ATTRIBUTE_POSITION, Vec::<[f32; 3]>::new())
+        .with_inserted_attribute(Self::ATTRIBUTE_NORMAL, Vec::<[f32; 3]>::new())
+        .with_inserted_attribute(Self::ATTRIBUTE_UV_0, Vec::<[f32; 2]>::new())
+        .with_inserted_attribute(Self::ATTRIBUTE_COLOR, Vec::<[f32; 4]>::new())
+        .with_inserted_indices(indices);
+        assert_eq!(m.get_vertex_size(), 48);
+        m.final_aabb = Some(Aabb3d { min, max });
+        static CHECKED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+        if !CHECKED.swap(true, core::sync::atomic::Ordering::Relaxed) {
+            let mut reference = m.clone();
+            reference.insert_attribute(
+                Self::ATTRIBUTE_POSITION,
+                vertices
+                    .iter()
+                    .map(|v| [v[0], v[1], v[2]])
+                    .collect::<Vec<_>>(),
+            );
+            reference.insert_attribute(
+                Self::ATTRIBUTE_NORMAL,
+                vertices
+                    .iter()
+                    .map(|v| [v[3], v[4], v[5]])
+                    .collect::<Vec<_>>(),
+            );
+            reference.insert_attribute(
+                Self::ATTRIBUTE_UV_0,
+                vertices.iter().map(|v| [v[6], v[7]]).collect::<Vec<_>>(),
+            );
+            reference.insert_attribute(
+                Self::ATTRIBUTE_COLOR,
+                vertices
+                    .iter()
+                    .map(|v| [v[8], v[9], v[10], v[11]])
+                    .collect::<Vec<_>>(),
+            );
+            reference.final_aabb = None;
+            let extracted = reference.take_gpu_data().unwrap();
+            assert_eq!(extracted.final_aabb, m.final_aabb);
+            assert_eq!(
+                extracted.create_packed_vertex_buffer_data().as_slice(),
+                bytemuck::cast_slice::<[f32; 12], u8>(&vertices)
+            );
+        }
+        m.packed_pbr = Some(Box::new(vertices));
+        m
     }
 }

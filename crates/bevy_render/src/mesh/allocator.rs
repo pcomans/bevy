@@ -59,7 +59,7 @@ pub struct MeshAllocator {
     // Meshes are drawn in several views. Resolve their allocations once on
     // upload, keeping slab IDs and ranges. Growth replaces a slab's buffer
     // without moving its contents, so always get the current buffer by ID.
-    draws: bevy_platform::collections::HashMap<AssetId<Mesh>, MeshDraw>,
+    draws: DrawTable,
 }
 
 struct MeshDraw {
@@ -1283,5 +1283,83 @@ mod tests {
         allocator.free_meshes(&removed);
         assert!(allocator.mesh_slabs(&first).is_none());
         assert!(allocator.mesh_vertex_slice(&first).is_none());
+    }
+}
+#[derive(Default)]
+struct DrawTable {
+    slots: Vec<Option<(AssetId<Mesh>, MeshDraw)>>,
+    other: bevy_platform::collections::HashMap<AssetId<Mesh>, MeshDraw>,
+}
+impl DrawTable {
+    // Use the low bits as a bucket hint only. Compare full asset IDs,
+    // including generation, for every lookup. Keep sparse IDs bounded.
+    #[inline(always)]
+    fn slot(id: &AssetId<Mesh>) -> Option<usize> {
+        if let AssetId::Index { index, .. } = id {
+            let slot = index.to_bits() as u32 as usize;
+            if slot < 262144 {
+                return Some(slot);
+            }
+        }
+        None
+    }
+    #[inline(always)]
+    fn get(&self, id: &AssetId<Mesh>) -> Option<&MeshDraw> {
+        if let Some(i) = Self::slot(id)
+            && let Some(Some((key, draw))) = self.slots.get(i)
+            && key == id
+        {
+            return Some(draw);
+        }
+        self.other.get(id)
+    }
+    fn insert(&mut self, id: AssetId<Mesh>, draw: MeshDraw) {
+        if let Some(i) = Self::slot(&id) {
+            if i >= self.slots.len() {
+                self.slots.resize_with(i + 1, || None);
+            }
+            let bucket = &mut self.slots[i];
+            if bucket.as_ref().is_none_or(|(key, _)| *key == id) {
+                if bucket.is_none() {
+                    self.other.remove(&id);
+                }
+                *bucket = Some((id, draw));
+                return;
+            }
+        }
+        self.other.insert(id, draw);
+    }
+    fn remove(&mut self, id: &AssetId<Mesh>) {
+        if let Some(i) = Self::slot(id)
+            && let Some(bucket) = self.slots.get_mut(i)
+            && bucket.as_ref().is_some_and(|(key, _)| key == id)
+        {
+            *bucket = None;
+            return;
+        }
+        self.other.remove(id);
+    }
+}
+
+impl MeshAllocator {
+    /// Resolve both buffers from the current slab set, preserving growth
+    /// and removal semantics without making separate range lookups.
+    #[inline]
+    pub fn indexed_buffers(
+        &self,
+        id: &AssetId<Mesh>,
+    ) -> Option<(
+        &crate::render_resource::Buffer,
+        u32,
+        &crate::render_resource::Buffer,
+        u32,
+    )> {
+        let draw = self.draws.get(id)?;
+        Some((
+            self.buffer_for_slab(draw.slabs.vertex_slab_id)?,
+            draw.vertices.start,
+            self.buffer_for_slab(draw.slabs.index_slab_id?)?,
+            draw.indices.as_ref()?.start,
+        ))
     }
 }

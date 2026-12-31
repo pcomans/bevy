@@ -2591,7 +2591,27 @@ pub(crate) fn specialize_shadows(
                     _ => MeshPipelineKey::NONE,
                 };
 
-                if material.properties.prepass_reads_material() {
+                // The built-in prepass fragment shader is not used at all on
+                // opaque shadow maps with hardware depth clipping. This also
+                // applies when an extension replaces only the colour shader.
+                let standard_depth = mesh_key.intersection(MeshPipelineKey::ALL_PREPASS_BITS)
+                    == MeshPipelineKey::DEPTH_PREPASS
+                    && material
+                        .properties
+                        .get_shader(PrepassVertexShader)
+                        .is_none()
+                    && (material_instance.asset_id.type_id() == TypeId::of::<StandardMaterial>()
+                        || material
+                            .properties
+                            .get_shader(PrepassFragmentShader)
+                            .is_some_and(|shader| {
+                                shader.path().is_some_and(|path| {
+                                    path.source().as_str() == Some("embedded")
+                                        && path.path().to_str()
+                                            == Some("bevy_pbr/render/pbr_prepass.wesl")
+                                })
+                            }));
+                if !standard_depth && material.properties.prepass_reads_material() {
                     mesh_key |= MeshPipelineKey::PREPASS_READS_MATERIAL;
                 }
 
