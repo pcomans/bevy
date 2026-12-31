@@ -36,5 +36,7 @@ fn main(@builtin(global_invocation_id) idx: vec3<u32>) {
 
     let result = raymarch_atmosphere(world_pos, ray_dir_ws, t_max, settings.sky_view_lut_samples, uv, true);
 
-    textureStore(sky_view_lut_out, idx.xy, vec4(result.inscattering, 1.0));
+    // Haze right beside the sun can be brighter than 16 bits hold. Some chips store that as infinity,
+    // and whatever this lights turns black.
+    textureStore(sky_view_lut_out, idx.xy, vec4(min(result.inscattering, vec3(65504.0)), 1.0));
 }
