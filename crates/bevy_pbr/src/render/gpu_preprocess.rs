@@ -552,6 +552,7 @@ impl Plugin for GpuMeshPreprocessPlugin {
                         )>),
                     )
                         .chain()
+                        .run_if(preprocessing_is_ready)
                         .before(early_prepass),
                     (
                         late_gpu_preprocess,
@@ -564,9 +565,11 @@ impl Plugin for GpuMeshPreprocessPlugin {
                         )>),
                     )
                         .chain()
+                        .run_if(preprocessing_is_ready)
                         .after(early_downsample_depth)
                         .before(late_prepass),
                     main_build_indirect_parameters
+                        .run_if(preprocessing_is_ready)
                         .run_if(any_match_filter::<(
                             With<PreprocessBindGroups>,
                             Without<SkipGpuPreprocess>,
@@ -578,6 +581,18 @@ impl Plugin for GpuMeshPreprocessPlugin {
                 ),
             );
     }
+}
+
+/// The passes of mesh preprocessing build on each other's results, so none may
+/// run before all can. Counting instances in without the pass that resets the
+/// counts writes past the end of the buffers, and Metal does not stop that:
+/// other buffers and textures are damaged for good. Draws wait for the same.
+fn preprocessing_is_ready(
+    pipelines: Res<PreprocessPipelines>,
+    cache: Res<PipelineCache>,
+    support: Res<GpuPreprocessingSupport>,
+) -> bool {
+    pipelines.pipelines_are_loaded(&cache, &support)
 }
 
 /// A rendering system that invokes a compute shader for each batch set in order
@@ -1406,6 +1421,17 @@ impl PreprocessPipelines {
                     && self.early_phase.is_loaded(pipeline_cache)
                     && self.late_phase.is_loaded(pipeline_cache)
                     && self.main_phase.is_loaded(pipeline_cache)
+                    // bevyengine/bevy#26246
+                    && [
+                        self.bin_unpacking.pipeline_id,
+                        self.uniform_allocation.local_scan.pipeline_id_local_scan,
+                        self.uniform_allocation.global_scan.pipeline_id_global_scan,
+                        self.uniform_allocation.fan.pipeline_id_fan,
+                    ]
+                    .into_iter()
+                    .all(|id| {
+                        id.is_some_and(|id| pipeline_cache.get_compute_pipeline(id).is_some())
+                    })
             }
         }
     }

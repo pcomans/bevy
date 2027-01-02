@@ -232,6 +232,24 @@ pub struct PipelineCache {
     needs_shader_reload: bool,
 }
 
+/// What still compiles holds on to the graphics device. Wait for it, or the
+/// device goes away underneath (bevyengine/bevy#26632).
+#[cfg(all(not(target_arch = "wasm32"), feature = "multi_threaded"))]
+impl Drop for PipelineCache {
+    fn drop(&mut self) {
+        let tasks: Vec<_> = mem::take(&mut self.pipelines)
+            .into_iter()
+            .filter_map(|pipeline| match pipeline.state {
+                CachedPipelineState::Creating(task) => Some(task),
+                _ => None,
+            })
+            .collect();
+        for task in tasks {
+            bevy_tasks::block_on(task.cancel());
+        }
+    }
+}
+
 impl PipelineCache {
     /// Returns an iterator over the pipelines in the pipeline cache.
     pub fn pipelines(&self) -> impl Iterator<Item = &CachedPipeline> {
@@ -1057,7 +1075,6 @@ fn pipeline_error_context(cached_pipeline: &CachedPipeline) -> String {
 
 #[cfg(all(
     not(target_arch = "wasm32"),
-    not(target_os = "macos"),
     feature = "multi_threaded"
 ))]
 fn create_pipeline_task(
@@ -1076,7 +1093,6 @@ fn create_pipeline_task(
 
 #[cfg(any(
     target_arch = "wasm32",
-    target_os = "macos",
     not(feature = "multi_threaded")
 ))]
 fn create_pipeline_task(
